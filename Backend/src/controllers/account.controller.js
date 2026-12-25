@@ -1,4 +1,4 @@
-const accountModel = require('./models/account.model');
+const accountModel = require('../models/account.model');
 
 async function createAccountController(req, res){
     const user = req.user;
@@ -21,4 +21,30 @@ async function getUserAccountsController(req, res){
     })
 }
 
-module.exports = {createAccountController, getUserAccountsController};
+async function getAccountBalanceController(req, res){
+    const {accountId} = req.params;
+
+    const account = await accountModel.findOne({
+        _id: accountId,
+        user: req.user._id
+    })
+    /**
+     * We require both, passed id to get the balance and the requesting user's id, to match and be equal to the id in findOne() operation. This adds authorization of data only to the user to whom the account belongs
+     */
+
+    if(!account){
+        return res.status(404).json({
+            message: "Account not found"
+        })
+    }
+
+    const balance = await account.getBalance();
+
+    res.status(200).json({
+        message: "Account balance fetched successfully",
+        accountId: account._id,
+        balance: balance
+    })
+}
+
+module.exports = {createAccountController, getUserAccountsController, getAccountBalanceController};

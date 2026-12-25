@@ -1,8 +1,9 @@
 const transactionModel = require('../models/transaction.model');
 const ledgerModel = require('../models/ledger.model');
-const accountModel = require('../modes/account.model');
+const accountModel = require('../models/account.model');
+const userModel = require('../models/user.model');
 const mongoose = require('mongoose');
-const emailService = reqire('../services/email.service');
+const emailService = require('../services/email.service');
 
 /**
  * * - Create a ne transaction:
@@ -26,14 +27,15 @@ async function createTransaction(req, res){
      * 1. Validate Request data
      */
 
-    if (!fromAccount || !toAccount || !amount || !idempotencyKey){
+    if (!fromAccount || !toAccount || !amount || typeof amount === "number" && number.isfinite(amount) || !idempotencyKey){
         return res.status(400).json({
             message: "fromAccount, toAccount, amount and idempotencyKey are required."
         })
     }
 
     const fromUserAccount = await accountModel.findOne({
-        _id: fromAccount
+        _id: fromAccount,
+        user: req.user._id
     })
 
     const toUserAccount = await accountModel.findOne({
@@ -97,80 +99,102 @@ async function createTransaction(req, res){
     /**
      * 4. Derive sender balance from ledger
      */
-    const balance = await fromAccount.getBalance();
+    const balance = await fromUserAccount.getBalance();
 
     if (balance<amount){
         return res.status(400).json({
-            message: `Insufficient balance. Current balance is ${balance}. Requested amount is ${balance}`
+            message: `Insufficient balance. Current balance is ${balance}. Requested amount is ${amount}`
         })
     }
     
-    /** 
-     * Creating a new transaction, either everything below is saved to DB, or nothing gets saved if there was failure in any step.
-     * This prevents incomplete transactions to be marked as COMPLETED.
-    */
-
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
     /**
-     * 5. Create Transaction (Pending)
+     * Nesting the transaction session in a try-catch block to handle the transaction concurrency error (giving proper error instead of internal server error 500 breaking the application run)
      */
+    try{
+        /** 
+         * Creating a new transaction, either everything below is saved to DB, or nothing gets saved if there was failure in any step.
+         * This prevents incomplete transactions to be marked as COMPLETED.
+        */
 
-    const transaction = new transactionModel({
-        fromAccount,
-        toAccount,
-        amount,
-        idempotencyKey,
-        status: "PENDING"
-    })
+        const session = await mongoose.startSession();
+        session.startTransaction();
 
-    /**
-     * 6. Create DEBIT Ledger entry
-     */
+        /**
+         * 5. Create Transaction (Pending)
+         */
 
-    const debitLedgerEntry = await ledgerModel.create([{
-        account: fromAccount,
-        amount: amount,
-        transaction: transaction._id,
-        type: "DEBIT"
-    }], {session})
+        const transaction = (await transactionModel.create([{
+            fromAccount,
+            toAccount,
+            amount,
+            idempotencyKey,
+            status: "PENDING"
+        }], {session}))[0]
 
-    /**
-     * 7. Create CREATE Ledger entry
-     */
+        /**
+         * 6. Create DEBIT Ledger entry
+         */
 
-    const creditLedgerEntry = await ledgerModel.create([{
-        account: toAccount,
-        amount: amount,
-        transaction: transaction_id,
-        type: "CREDIT"
-    }], {session})
+        const debitLedgerEntry = await ledgerModel.create([{
+            account: fromAccount,
+            amount: amount,
+            transaction: transaction._id,
+            type: "DEBIT"
+        }], {session})
 
-    /**
-     * 8. Mark transaction COMPLETED
-     */
+        
+        /**
+         * To mimic the time delay within a real life transaction
+         */
 
-    transaction.status = "COMPLETED"
-    await transaction.save({session})
+        await (()=>{
+            return new Promise((resolve) => setTimeout(resolve, 15*1000));
+        })()
 
-    /**
-     * 9. Commit mongodb session
-     */
+        /**
+         * 7. Create CREATE Ledger entry
+         */
 
-    await session.commitTransaction()
-    session.endSession()
+        const creditLedgerEntry = await ledgerModel.create([{
+            account: toAccount,
+            amount: amount,
+            transaction: transaction._id,
+            type: "CREDIT"
+        }], {session})
 
-    /**
-     * 10. Send email notification
-     */
+        /**
+         * 8. Mark transaction COMPLETED
+         */
 
-    await emailService.sendTransactionEmail(req.user.email, req.user.name, amount, toAccount);
+        await transactionModel.findOneAndUpdate(
+            {_id: transaction._id},
+            {status: "COMPLETED"},
+            {session}
+        )
 
-    return res.status(201).json({
-        message: "Transaction completed successfully",
-        transaction: transaction
-    })
+        /**
+         * 9. Commit mongodb session
+         */
+
+        await session.commitTransaction()
+        session.endSession();
+
+        /**
+         * 10. Send email notification
+         */
+
+        await emailService.sendTransactionEmail(req.user.email, req.user.name, amount, toAccount);
+
+        return res.status(201).json({
+            message: "Transaction completed successfully",
+            transaction: transaction
+        });
+    } 
+    catch(error){
+        return res.status(400).json({
+            message: "Transaction is Pending due to some issue, please try after some time"
+        })
+    }
 }
 
 async function createInitialFundsTransaction(req, res){
@@ -197,9 +221,9 @@ async function createInitialFundsTransaction(req, res){
      */
 
     const fromUserAccount = await accountModel.findOne({
-        systemUser: true,
-        user: req.user._id
-    })
+        user: req.user._id,
+        status: "ACTIVE"
+    });
 
     /**
      * In case the system user account was accidently removed from the db
@@ -210,42 +234,65 @@ async function createInitialFundsTransaction(req, res){
         })
     }
 
+    try{
+        const session = await mongoose.startSession()
+        session.startTransaction()
 
-    const session = await mongoose.startSession()
-    session.startTransaction()
+        const transaction = (await transactionModel.create([{
+            fromAccount: fromUserAccount._id,
+            toAccount,
+            amount, 
+            idempotencyKey,
+            status: "PENDING"
+        }], {session}))[0]
 
-    const transaction = new transactionModel({
-        fromAccount: fromUserAccount._id,
-        toAccount,
-        amount, 
-        idempotencyKey,
-        status: "PENDING"
-    })
+        const debitLedgerEntry = await ledgerModel.create([{
+            account: fromUserAccount._id,
+            amount: amount,
+            transaction: transaction._id,
+            type: "DEBIT"
+        }], {session})
 
-    const debitLedgerEntry = await ledgerModel.create([{
-        account: fromUserAccount._id,
-        amount: amount,
-        transaction: transaction._id,
-        type: "DEBIT"
-    }], {session})
+        /**
+         * To mimic the time delay within a real life transaction
+         */
 
-    const creditLedgerEntry = await ledgerModel.create([{
-        account: fromUserAccount._id,
-        amount: amount,
-        transaction: transaction._id,
-        type: "CREDIT"
-    }], {session})
+        await (()=>{
+            return new Promise((resolve) => setTimeout(resolve, 15*1000));
+        })()
 
-    transaction.status = "COMPLETED";
-    await transaction.save({session});
+        const creditLedgerEntry = await ledgerModel.create([{
+            account: toUserAccount._id,
+            amount: amount,
+            transaction: transaction._id,
+            type: "CREDIT"
+        }], {session})
 
-    await session.commitTransaction();
-    session.endSession();
+        await transactionModel.findOneAndUpdate(
+            {_id: transaction._id},
+            {status: "COMPLETED"},
+            {session}
+        )
 
-    return res.status(201).json({
-        message: "Initial funds transaction completed successfully",
-        transaction: transaction
-    })
+        await session.commitTransaction();
+        session.endSession();
+
+        return res.status(201).json({
+            message: "Initial funds transaction completed successfully",
+            transaction: transaction
+        })
+    } 
+    catch(error){
+        await transactionModel.findOneAndUpdate(
+            {idempotencyKey: idempotencyKey},
+            {status: "FAILED"}
+        )
+
+        return res.status(500).json({
+            message: "Transaction failed due to internal server error",
+            error: error.message
+        })
+    }
 }
 
 module.exports = {createTransaction, createInitialFundsTransaction}

@@ -4,7 +4,7 @@ const accountController = require('../controllers/account.controller');
 
 const router = express.Router();
 
-router.post("/api/accounts", authMiddleware.authMiddleware, accountController.createAccountController);
+router.post("/", authMiddleware.authMiddleware, accountController.createAccountController);
 
 
 /**
@@ -12,6 +12,13 @@ router.post("/api/accounts", authMiddleware.authMiddleware, accountController.cr
  * - GET all accounts of the logged in user
  * - Protected Route
  */
-router.get("/", authMiddleware.authMiddleware, authController.getUserAccountsController);
+router.get("/", authMiddleware.authMiddleware, accountController.getUserAccountsController);
+
+
+/**
+ * - GET /api/accounts/balance/:accountId
+ * Gets the balance of the passed account ID
+ */
+router.get("/balance/:accountId", authMiddleware.authMiddleware, accountController.getAccountBalanceController);
 
 module.exports = router;

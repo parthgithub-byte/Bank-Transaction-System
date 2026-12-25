@@ -13,8 +13,8 @@ const accountSchema = new mongoose.Schema({
         enum: {
             values: ["ACTIVE", "FROZEN", "CLOSED"],
             message: "Status can either be ACTIVE, FROZEN or CLOSED",
-            default: "ACTIVE"
-        }
+        },
+        default: "ACTIVE"
     },
     currency: {
         type: String,
@@ -29,7 +29,7 @@ const accountSchema = new mongoose.Schema({
 accountSchema.index({user:1, status:1})
 
 accountSchema.methods.getBalance = async function(){
-    const balanceData = await ledgerModel.aggreagate([
+    const balanceData = await ledgerModel.aggregate([
         {$match: {account: this._id}},
         {
             $group:{
